@@ -1,0 +1,78 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper function to check if poll is anonymous
+    function isPollAnonymous(pollId) {
+      return get(/databases/$(database)/documents/polls/$(pollId)).data.anonymous == true;
+    }
+
+    // Helper function to check if vote editing is allowed
+    function isVoteEditAllowed(pollId) {
+      return get(/databases/$(database)/documents/polls/$(pollId)).data.allowVoteEdit == true;
+    }
+
+    // Users: editable only by their owner
+    match /users/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow create: if request.auth != null && request.auth.uid == userId;
+      allow update: if request.auth != null && request.auth.uid == userId;
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Polls: editable only by creator
+    // All authenticated users can read polls
+    match /polls/{pollId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null && request.auth.uid == request.resource.data.createdBy;
+      allow update: if request.auth != null && request.auth.uid == resource.data.createdBy;
+      allow delete: if request.auth != null && request.auth.uid == resource.data.createdBy;
+
+      // Votes subcollection: one document per user per poll
+      // Each user can create/edit their own vote once per poll
+      match /votes/{userId} {
+        // Read rules:
+        // - If poll is anonymous: users can only read their own vote
+        // - If poll is not anonymous: users can read all votes
+        allow read: if request.auth != null && (
+          request.auth.uid == userId || 
+          !isPollAnonymous(pollId)
+        );
+
+        // Create rules:
+        // - User can only create their own vote
+        // - User must be authenticated
+        // - Vote must belong to the user (userId in document path matches auth.uid)
+        allow create: if request.auth != null && 
+                      request.auth.uid == userId &&
+                      request.resource.data.pollId == pollId &&
+                      (request.resource.data.userId == userId || 
+                       request.resource.data.userId == null); // Allow null for anonymous
+
+        // Update rules:
+        // - User can only update their own vote
+        // - Vote editing must be allowed by poll settings
+        // - User must be authenticated
+        allow update: if request.auth != null && 
+                      request.auth.uid == userId &&
+                      isVoteEditAllowed(pollId) &&
+                      resource.data.pollId == pollId;
+
+        // Delete: votes cannot be deleted
+        allow delete: if false;
+      }
+    }
+
+    // Legacy votes collection (for backward compatibility)
+    // Note: This should be removed once all votes are migrated to subcollections
+    match /votes/{voteId} {
+      allow read: if request.auth != null && (
+        request.auth.uid == resource.data.userId ||
+        !isPollAnonymous(resource.data.pollId)
+      );
+      allow create: if request.auth != null && 
+                    request.auth.uid == request.resource.data.userId;
+      allow update, delete: if false; // Votes cannot be updated or deleted in legacy collection
+    }
+  }
+}
+
